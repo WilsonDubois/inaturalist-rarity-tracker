@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <base target="_blank">
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column;
+      font: 15px system-ui, sans-serif; background: #132d2d; color: #f8fbf8 }
+    header { padding: 12px 18px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap }
+    h1 { margin: 0 auto 0 0; font-size: 19px }
+    select, button, textarea { font: inherit }
+    select, button { min-height: 36px; border-radius: 6px; border: 1px solid #60807a; padding: 4px 8px }
+    #observation { max-width: min(250px, 55vw) }
+    button { cursor: pointer; background: #dcece3; color: #173431; font-weight: 650 }
+    button:disabled { cursor: wait }
+    .taxon-pin svg { display: block; width: 100%; height: 100%; filter: drop-shadow(0 1px 1px #0007) }
+    #group-picker { position: relative; z-index: 1100 }
+    #group-picker summary { display: flex; gap: 8px; align-items: center; cursor: pointer;
+      list-style: none; min-height: 36px; padding: 4px 8px; border: 1px solid #60807a; border-radius: 6px }
+    #group-picker summary::-webkit-details-marker { display: none }
+    #group-picker summary::after { content: '▾' }
+    #group-label, #group-options button { display: flex; gap: 8px; align-items: center }
+    #group-options { position: absolute; top: calc(100% + 4px); left: 0; min-width: 175px;
+      max-height: 55vh; overflow: auto; padding: 4px; background: #f8fbf8;
+      border: 1px solid #60807a; border-radius: 6px; box-shadow: 0 3px 12px #0004 }
+    #group-options button { width: 100%; border: 0; background: transparent; text-align: left }
+    #group-options button:hover, #group-options button[aria-pressed="true"] { background: #dcece3 }
+    #group-picker svg { width: 22px; height: 22px; flex: none }
+    #map { flex: 1; min-height: 220px; background: #cbd9d5 }
+    .details { max-width: min(280px, 65vw); color: #192e2e }
+    .details h2 { font-size: 18px; margin: 0 }
+    .details p { margin: 5px 0 8px }
+    .details img { display: block; width: 100%; max-height: 180px; object-fit: contain;
+      margin: 8px 0; background: #e6eeeb; border-radius: 5px }
+    .details label { display: block; font-weight: 650; margin: 8px 0 4px }
+    .details textarea { display: block; width: 100%; min-height: 70px; padding: 7px;
+      border: 1px solid #54736e; border-radius: 5px; margin-bottom: 7px; resize: vertical }
+    .details span { display: inline-block; margin-left: 5px }
+    .details a { color: #126356 }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>iNaturalist Observation Map</h1>
+    <details id="group-picker">
+      <summary><span>Group</span><span id="group-label">All groups</span></summary>
+      <div id="group-options" role="group" aria-label="Filter by taxon group"></div>
+    </details>
+    <label>Species <select id="observation"><option value="">All species</option></select></label>
+    <button id="reload" type="button">Reload map</button>
+    <span id="status" role="status">Loading observations…</span>
+  </header>
+  <main id="map" aria-label="Observation map"></main>
+  <script>
+    const status = document.getElementById('status');
+    const groupPicker = document.getElementById('group-picker');
+    const groupLabel = document.getElementById('group-label');
+    const groupOptions = document.getElementById('group-options');
+    let selectedGroup = '';
+    const reload = document.getElementById('reload');
+    const observation = document.getElementById('observation');
+    if (!window.L) {
+      status.textContent = 'The map library could not load. Reload the page to retry.';
+      throw new Error('Leaflet did not load');
+    }
+    const map = L.map('map').setView([37.2, -93.3], 7);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    }).addTo(map);
+    const pins = L.layerGroup().addTo(map);
+    let observations = [];
+
+    function append(parent, tag, text) {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      parent.appendChild(node);
+      return node;
+    }
+
+    function httpsUrl(value) {
+      try {
+        const url = new URL(value);
+        return url.protocol === 'https:' ? url.href : '';
+      } catch {
+        return '';
+      }
+    }
+
+    function popup(row) {
+      const panel = document.createElement('section');
+      panel.className = 'details';
+      append(panel, 'h2', row.name);
+      if (row.scientific && row.scientific !== row.name) append(panel, 'em', row.scientific);
+      append(panel, 'p', [row.date, row.place, row.quality === 'Approximate' ? 'Approximate location' : '']
+        .filter(Boolean).join(' · '));
+      const photo = httpsUrl(row.photo);
+      if (photo) {
+        const image = append(panel, 'img', '');
+        image.alt = 'iNaturalist observation of ' + row.name;
+        image.referrerPolicy = 'no-referrer';
+        image.addEventListener('error', () => image.replaceWith(document.createTextNode('Photo unavailable')));
+        image.src = photo;
+      }
+      const url = httpsUrl(row.url);
+      if (url) {
+        const link = append(panel, 'a', 'View on iNaturalist');
+        link.href = url;
+        link.rel = 'noopener noreferrer';
+      }
+      const label = append(panel, 'label', 'Your note');
+      label.htmlFor = 'note-' + row.id;
+      const note = append(panel, 'textarea', '');
+      note.id = label.htmlFor;
+      note.value = row.note;
+      note.maxLength = 10000;
+      const save = append(panel, 'button', 'Save note');
+      save.type = 'button';
+      const result = append(panel, 'span', '');
+      result.setAttribute('role', 'status');
+      save.addEventListener('click', () => {
+        const value = note.value;
+        save.disabled = true;
+        note.disabled = true;
+        result.textContent = 'Saving…';
+        google.script.run.withSuccessHandler(() => {
+          row.note = value;
+          result.textContent = 'Saved';
+          save.disabled = false;
+          note.disabled = false;
+        }).withFailureHandler(() => {
+          result.textContent = 'Save failed. Try again.';
+          save.disabled = false;
+          note.disabled = false;
+        }).saveNote(row.id, value);
+      });
+      return panel;
+    }
+
+
+    const taxonPins = new Map(Object.entries({
+      Birds: ['#F8DC00', 'M3 5c5 0 9 4 12 8l4 2 3-4c2-2 5-1 6 1l3 1-4 2-3 6-6 4-2 5-2-5-11 2 6-5 3-4C7 15 4 11 3 5z'],
+      Bugs: ['#111111', 'M16 7c6 0 9 5 9 11 0 5-3 8-7 9l-2 3-2-3c-4-1-7-4-7-9 0-6 3-11 9-11z M13 9 9 3 M19 9l4-6 M9 13l-6-5 M8 17l-6 1 M9 22l-6 5 M23 13l6-5 M24 17l6 1 M23 22l6 5'],
+      Plants: ['#007541', 'M16 30l-2-4v-8C7 18 2 13 2 5c7 0 12 3 14 9C18 8 23 5 30 5c0 8-5 13-12 13v8z'],
+      Arachnids: ['#693BB5', 'M16 9c3 0 5 2 5 5 2 2 3 4 3 6 0 4-3 7-6 8l-2 2-2-2c-3-1-6-4-6-8 0-2 1-4 3-6 0-3 2-5 5-5z M11 15 7 11 6 4 M10 17l-6-4-2-5 M10 20l-6 1-2 5 M12 23l-5 3-1 4 M21 15l4-4 1-7 M22 17l6-4 2-5 M22 20l6 1 2 5 M20 23l5 3 1 4'],
+      Fish: ['#005FA8', 'M2 9l7 4c3-3 6-4 8-4l-1-5 8 6c3 1 6 4 7 7-2 4-7 7-12 8l-3 5-2-5c-2-1-4-2-5-4l-7 4 3-8z'],
+      Reptiles: ['#A92312', 'M2 17c0-5 5-7 8-4 2 2 0 5-2 4 1-3-4-3-4 1 0 5 7 5 10 1l4-6 3-2 2-4c2-2 7-2 8 1 1 3-3 5-6 6l-2 6-5 5-2 5-2-5C9 28 2 25 2 17z M18 15l-3-6-3 1 M23 17l5 4 2-2 M14 23l-4 5'],
+      Amphibians: ['#EC5100', 'M3 22c0-3 2-5 6-5 1-4 4-7 9-8 1-4 5-5 8-3 3 1 4 3 4 5-1 2-4 3-7 3l-3 5 4 3h5v2h-8l-2-2-1 4-2 4-2-4C8 28 3 25 3 22z'],
+      Mammals: ['#765243', 'M2 15l3-3 11 1 5-6 4 1 5 3-2 3h-5l-3 7 3 6h-3l-4-6-1 5 1 4-3-3 1-7H8l-3 7H2l3-10z M23 8l-2-5 M25 8l2-5 M22 5l-4-2 M26 5l4-2'],
+      Other: ['#777777', 'M16 3l10 12-10 15L6 15z'],
+      Fungi: ['#B6B6B6', 'M2 15C3 7 9 3 16 3s13 4 14 12c0 2-1 3-4 3h-7l2 8-5 4-5-4 2-8H6c-3 0-4-1-4-3z'],
+      Molluscs: ['#008ED3', 'M2 24l6-3c-5-5-2-15 6-15 7 0 11 6 9 12l4-5 3 1c2 2 0 6-4 8l-7 4-3 4-2-4H2z M27 14l-1-5 M29 14l2-5', 'M17 17c3-4-5-7-6-2-1 4 4 6 7 3'],
+    }));
+    const markerIcons = new Map();
+
+    function iconFor(group) {
+      const taxon = taxonPins.has(group) ? group : 'Other';
+      if (!markerIcons.has(taxon)) {
+        const [color, silhouette, detail] = taxonPins.get(taxon);
+        const html = '<svg viewBox="0 0 32 32" aria-hidden="true" focusable="false">' +
+          '<path d="' + silhouette + '" fill="none" stroke="white" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="' + silhouette + '" fill="' + color + '" stroke="' + color + '" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>' +
+          (detail ? '<path d="' + detail + '" fill="none" stroke="white" stroke-width="1.4" stroke-linecap="round"/>' : '') +
+          '</svg>';
+        markerIcons.set(taxon, L.divIcon({
+          html, className: 'taxon-pin', iconSize: [36, 36], iconAnchor: [18, 34], popupAnchor: [0, -29],
+        }));
+      }
+      return markerIcons.get(taxon);
+    }
+
+    function groupContent(element, group) {
+      element.replaceChildren();
+      if (group) {
+        const icon = document.createElement('span');
+        icon.innerHTML = iconFor(group).options.html;
+        icon.setAttribute('aria-hidden', 'true');
+        element.appendChild(icon);
+      }
+      append(element, 'span', group || 'All groups');
+    }
+
+    function populateGroups(rows) {
+      const groups = [...new Set(rows.map(row => row.group).filter(Boolean))].sort();
+      if (!groups.includes(selectedGroup)) selectedGroup = '';
+      groupContent(groupLabel, selectedGroup);
+      groupOptions.replaceChildren();
+      for (const group of ['', ...groups]) {
+        const button = append(groupOptions, 'button', '');
+        button.type = 'button';
+        button.setAttribute('aria-pressed', String(group === selectedGroup));
+        groupContent(button, group);
+        button.addEventListener('click', () => {
+          selectedGroup = group;
+          groupPicker.open = false;
+          populateGroups(observations);
+          groupPicker.querySelector('summary').focus();
+          refreshSpeciesOptions();
+          render();
+        });
+      }
+    }
+
+    function commonName(row) {
+      const name = String(row.common || row.name || '').trim().replace(/\s+/g, ' ');
+      const scientific = String(row.scientific || '').trim();
+      return name && !['unidentified observation', scientific.toLowerCase()].includes(name.toLowerCase())
+        ? name : '';
+    }
+
+    function groupObservations() {
+      return observations.filter(row =>
+        (!selectedGroup || row.group === selectedGroup) &&
+        Number.isFinite(row.lat) && Number.isFinite(row.lon));
+    }
+
+    function speciesOptions(rows) {
+      const names = new Map();
+      for (const row of rows) {
+        const name = commonName(row);
+        const key = name.toLowerCase();
+        if (key && !names.has(key)) names.set(key, name);
+      }
+      return [...names].sort((a, b) => a[1].localeCompare(b[1]));
+    }
+
+    function refreshSpeciesOptions() {
+      const previous = observation.value;
+      const options = speciesOptions(groupObservations());
+      observation.replaceChildren(new Option('All species', ''));
+      for (const [key, name] of options) observation.add(new Option(name, key));
+      if (options.some(([key]) => key === previous)) observation.value = previous;
+    }
+
+    function render() {
+      pins.clearLayers();
+      const selectedSpecies = observation.value;
+      const visible = groupObservations().filter(row =>
+        !selectedSpecies || commonName(row).toLowerCase() === selectedSpecies);
+      const bounds = [];
+      for (const row of visible) {
+        const point = [row.lat, row.lon];
+        bounds.push(point);
+        const marker = L.marker(point, {
+          icon: iconFor(row.group), keyboard: false,
+        }).bindPopup(() => popup(row), { maxWidth: 300 }).addTo(pins);
+        const element = marker.getElement();
+        if (element) {
+          element.setAttribute('tabindex', '0');
+          element.setAttribute('role', 'button');
+          element.setAttribute('aria-label', row.name);
+          element.addEventListener('keydown', event => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              marker.openPopup();
+            }
+          });
+        }
+      }
+      if (bounds.length) map.fitBounds(bounds, { padding: [24, 24], maxZoom: 13 });
+      status.textContent = bounds.length + (bounds.length === 1 ? ' observation on map' : ' observations on map');
+    }
+
+    function load() {
+      reload.disabled = true;
+      status.textContent = 'Loading observations…';
+      google.script.run.withSuccessHandler(rows => {
+        observations = rows;
+        populateGroups(rows);
+        refreshSpeciesOptions();
+        render();
+        reload.disabled = false;
+      }).withFailureHandler(error => {
+        status.textContent = error.message || 'Could not load observations.';
+        reload.disabled = false;
+      }).getMapData();
+    }
+    reload.addEventListener('click', load);
+    document.addEventListener('click', event => {
+      if (!groupPicker.contains(event.target)) groupPicker.open = false;
+    });
+    groupPicker.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && groupPicker.open) {
+        groupPicker.open = false;
+        groupPicker.querySelector('summary').focus();
+      }
+    });
+    observation.addEventListener('change', render);
+    load();
+  </script>
+</body>
+</html>
+
+

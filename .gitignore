@@ -1,0 +1,15 @@
+# Local configuration, credentials, and runtime data
+tracker_config.json
+sheet_id.txt
+Credentials/
+credentials*.json
+client_secret*.json
+token*.json
+token.tmp
+.env
+.env.*
+*.sqlite*
+*.db*
+.venv/
+__pycache__/
+*.pyc
